@@ -179,19 +179,28 @@ def parse_total_pages(html: str) -> Optional[int]:
 
 
 def parse_price_block(soup: BeautifulSoup) -> Tuple[str, str]:
-    price = ""
-    monthly = ""
+    price = extract_text(soup.select_one(".v4-price-panel__price-main"))
+    monthly = extract_text(soup.select_one(".v4-price-panel__finance-text"))
     side_box = soup.select_one(".side-box")
-    if side_box:
+    if side_box and not price:
         price_el = side_box.select_one("h4")
         price = extract_text(price_el)
+    if side_box and not monthly:
         monthly_el = side_box.select_one(".side p.fs-12")
         monthly = extract_text(monthly_el)
     return price, monthly
 
 
 def parse_specs(soup: BeautifulSoup) -> Dict[str, str]:
-    specs = {}
+    specs: Dict[str, str] = {}
+    for row in soup.select(".v4-specs-modal__row"):
+        key = extract_text(row.select_one(".v4-specs-modal__label"))
+        value = extract_text(row.select_one(".v4-specs-modal__value"))
+        if key:
+            specs[key] = value
+    if specs:
+        return specs
+
     for row in soup.select("#_specefication .data-table__row"):
         key = extract_text(row.select_one("p"))
         value = extract_text(row.select_one("span"))
@@ -202,6 +211,18 @@ def parse_specs(soup: BeautifulSoup) -> Dict[str, str]:
 
 def parse_features(soup: BeautifulSoup) -> Dict[str, List[str]]:
     features: Dict[str, List[str]] = {}
+    for item in soup.select(".v4-features-row"):
+        section_title = extract_text(item.select_one(".v4-features-row__name"))
+        items = [
+            extract_text(option)
+            for option in item.select(".v3-features-options li")
+            if extract_text(option)
+        ]
+        if section_title and items:
+            features[section_title] = items
+    if features:
+        return features
+
     for item in soup.select("#_features .accordion-item"):
         section_title = extract_text(item.select_one(".accordion-button"))
         if not section_title:
@@ -217,9 +238,29 @@ def parse_features(soup: BeautifulSoup) -> Dict[str, List[str]]:
 
 
 def parse_inspection(soup: BeautifulSoup) -> Tuple[str, str, Dict[str, Dict[str, str]]]:
-    date_text = ""
-    summary_text = ""
+    date_text = extract_text(soup.select_one(".v3-insp-hdr__date"))
+    summary_text = extract_text(soup.select_one(".v3-insp-notes"))
     report: Dict[str, Dict[str, str]] = {}
+
+    for item in soup.select(".v3-insp-cat-row"):
+        section_title = extract_text(item.select_one(".v3-insp-cat-row__name"))
+        if not section_title:
+            continue
+        section_data: Dict[str, str] = {}
+        for css_class, key in (
+            (".v3-insp-cat-row__status--passed", "passed_count"),
+            (".v3-insp-cat-row__status--remarks", "remarks_count"),
+            (".v3-insp-cat-row__status--not-checked", "not_checked_count"),
+        ):
+            value = extract_text(item.select_one(css_class))
+            if value:
+                section_data[key] = value
+        if section_data:
+            report[section_title] = section_data
+
+    if date_text or summary_text or report:
+        return date_text, summary_text, report
+
     inspection = soup.select_one("#_inspection")
     if inspection:
         descriptions = [
@@ -247,8 +288,29 @@ def parse_inspection(soup: BeautifulSoup) -> Tuple[str, str, Dict[str, Dict[str,
     return date_text, summary_text, report
 
 
+def parse_full_inspection_report(soup: BeautifulSoup) -> Dict[str, Dict[str, str]]:
+    report: Dict[str, Dict[str, str]] = {}
+    for section in soup.select(".ir-section"):
+        section_title = extract_text(section.select_one(".ir-section__name"))
+        if not section_title:
+            continue
+        section_data: Dict[str, str] = {}
+        for item in section.select(".ir-item"):
+            item_name = extract_text(item.select_one(".ir-item__name"))
+            if not item_name:
+                continue
+            badges = [extract_text(badge) for badge in item.select(".ir-badge")]
+            section_data[item_name] = " | ".join(badges) if badges else "yes"
+        if section_data:
+            report[section_title] = section_data
+    return report
+
+
 def parse_description(soup: BeautifulSoup) -> str:
-    return extract_text(soup.select_one("#_description .description"))
+    return extract_text(
+        soup.select_one(".v4-description__text")
+        or soup.select_one("#_description .description")
+    )
 
 
 def parse_seller_phone(soup: BeautifulSoup) -> str:
@@ -262,7 +324,9 @@ def parse_seller_phone(soup: BeautifulSoup) -> str:
 
 
 def parse_basic_info(soup: BeautifulSoup) -> Tuple[str, str, str]:
-    title = extract_text(soup.select_one(".side-box h5"))
+    title = extract_text(
+        soup.select_one(".v4-overview__title") or soup.select_one(".side-box h5")
+    )
     year = ""
     mileage = ""
     model = soup.select_one(".side-box .car-model")
@@ -271,11 +335,26 @@ def parse_basic_info(soup: BeautifulSoup) -> Tuple[str, str, str]:
         spans = model.find_all("span")
         if len(spans) > 1:
             mileage = extract_text(spans[1])
+
+    specs = parse_specs(soup)
+    year = year or specs.get("سنة الصنع", "")
+    mileage = (
+        mileage
+        or extract_text(soup.select_one(".v4-stat-pill--filled"))
+        or specs.get("عداد الكيلومترات", "")
+    )
+    if not year:
+        year_match = re.search(r"\b(?:19|20)\d{2}\b", title)
+        if year_match:
+            year = year_match.group(0)
     return title, year, mileage
 
 
 def extract_image_urls(soup: BeautifulSoup) -> List[str]:
     urls = set()
+    for image in soup.select(".v4-gallery img[src]"):
+        urls.add(image.get("src"))
+
     for slide in soup.select(".slider-box .swiper-slide"):
         for attr in ("data-src", "data-background"):
             val = slide.get(attr)
@@ -287,6 +366,13 @@ def extract_image_urls(soup: BeautifulSoup) -> List[str]:
             urls.add(match.group(1))
     for thumb in soup.select(".details-group__thumbnails a[data-src]"):
         urls.add(thumb.get("data-src"))
+
+    for script in soup.find_all("script"):
+        script_text = script.string or script.get_text()
+        match = re.search(r"\blbGallery\s*=\s*(\[[\s\S]*?\])\s*;", script_text)
+        if match:
+            urls.update(re.findall(r"""["'](https?://[^"']+)["']""", match.group(1)))
+
     return [u for u in urls if u]
 
 
@@ -313,9 +399,36 @@ def scrape_detail(session: requests.Session, url: str) -> Dict[str, object]:
     specs = parse_specs(soup)
     features = parse_features(soup)
     inspection_date, inspection_summary, inspection_report = parse_inspection(soup)
+    inspection_link = soup.select_one(".v3-insp-view-btn[href]")
+    if inspection_link:
+        inspection_url = urljoin(url, inspection_link["href"])
+        try:
+            inspection_resp = session.get(inspection_url, timeout=30)
+            inspection_resp.raise_for_status()
+        except requests.RequestException as exc:
+            logger.warning("Failed to load inspection report %s: %s", inspection_url, exc)
+            if isinstance(session, TrackingSession):
+                session.record_failure(
+                    f"inspection report ad {parse_ad_id(url)}",
+                    str(exc),
+                )
+        else:
+            full_report = parse_full_inspection_report(
+                BeautifulSoup(inspection_resp.text, "lxml")
+            )
+            for section, items in full_report.items():
+                inspection_report.setdefault(section, {}).update(items)
     description = parse_description(soup)
     seller_phone = parse_seller_phone(soup)
     images = extract_image_urls(soup)
+    interested_buyers = extract_text(
+        soup.select_one(".v4-price-panel__demand strong")
+    )
+    listing_highlights = [
+        extract_text(pill)
+        for pill in soup.select(".v4-overview__stats .v4-stat-pill")
+        if "v4-stat-pill--filled" not in pill.get("class", [])
+    ]
 
     return {
         "title": title,
@@ -324,6 +437,8 @@ def scrape_detail(session: requests.Session, url: str) -> Dict[str, object]:
         "price": price,
         "monthly_estimate": monthly,
         "seller_phone_number": seller_phone,
+        "interested_buyers": interested_buyers,
+        "listing_highlights": listing_highlights,
         "specs": specs,
         "features": features,
         "inspection_date": inspection_date,
