@@ -12,3 +12,5 @@ monitor/r2_files_count.md
 prompts/*
 docs/*
 .json
+motorgy-airflow.tar.gz
+motorgy-airflow-files.tar.gz
